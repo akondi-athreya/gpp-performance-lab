@@ -1,15 +1,30 @@
 import express from 'express';
 import dotenv from 'dotenv';
 import { v4 as uuidv4 } from 'uuid';
+import { createBullBoard } from '@bull-board/api';
+import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
+import { ExpressAdapter } from '@bull-board/express';
+
 import { pool, checkConnection, runMigrations } from './db.js';
-import { addJobToQueue } from './queue.js';
+import { addJobToQueue, exportQueue } from './queue.js';
 
 dotenv.config();
 
 const app = express();
-const port = process.env.PORT || 3000;
+const port = process.env.PORT || 3001;
 
 app.use(express.json());
+
+// Set up BullBoard Dashboard
+const serverAdapter = new ExpressAdapter();
+serverAdapter.setBasePath('/admin/queues');
+
+createBullBoard({
+  queues: [new BullMQAdapter(exportQueue)],
+  serverAdapter: serverAdapter,
+});
+
+app.use('/admin/queues', serverAdapter.getRouter());
 
 // Health Check Endpoint
 app.get('/health', (req, res) => {
@@ -77,6 +92,7 @@ async function startServer() {
     
     app.listen(port, () => {
       console.log(`Server listening on port ${port}`);
+      console.log(`BullMQ dashboard available at http://localhost:${port}/admin/queues`);
     });
   } catch (error) {
     console.error("Failed to start server due to startup error:", error);
