@@ -1,6 +1,6 @@
 # Async Job Performance Lab: Cron Polling vs. Distributed Queue Workers
 
-An engineering-grade benchmarking system designed to evaluate and compare the latency, throughput, and reliability of two primary background job processing patterns: **Cron-based Database Polling** and **Redis-Backed Message Queues (BullMQ)**.
+An engineering-grade benchmarking system designed to evaluate and compare the latency, throughput, reliability, and resource utilization of two primary background job processing patterns: **Cron-based Database Polling** and **Redis-Backed Message Queues (BullMQ)**.
 
 This system demonstrates advanced distributed systems patterns including **PostgreSQL Advisory Locking**, priority scheduling, concurrency controls, exponential backoff retries, and real-time observability dashboards.
 
@@ -43,18 +43,61 @@ flowchart TD
 
 ---
 
+## 📁 Directory Structure
+
+```
+.
+├── dist/                     # Compiled JavaScript files (build target)
+├── node_modules/             # Node.js dependencies
+├── src/                      # Source files (TypeScript)
+│   ├── benchmark.ts          # Benchmarking engine script
+│   ├── cron.ts               # Standalone Cron polling service
+│   ├── db.ts                 # Database pool, health check, and DDL migrations
+│   ├── index.ts              # Express Web API and BullBoard dashboard
+│   ├── queue.ts              # BullMQ queue publisher configuration
+│   └── worker.ts             # BullMQ queue consumer (worker daemon)
+├── .env                      # Local environment configuration file (git-ignored)
+├── .env.example              # Template environment configuration file
+├── .gitignore                # Git-ignored folders and files
+├── Dockerfile                # Production Docker image configuration
+├── README.md                 # Complete system guide (this file)
+├── docker-compose.yml        # Multi-service orchestration configuration
+├── package-lock.json         # Lockfile for dependency tree
+├── package.json              # Dependency manifests & run scripts
+├── submission.json           # Evaluation configuration metadata
+└── tsconfig.json             # TypeScript compiler rules
+```
+
+---
+
 ## 🧠 Architectural Concepts (By Developer Level)
 
 ### 🟢 Junior Level: The Basics
-* **What is a Background Job?** In web servers, certain tasks (like generating reports or sending emails) take a long time. If the server processes them during the HTTP request, the user has to wait. Instead, we save the request details to a database or queue and return an immediate response. The job is then processed "in the background" by separate worker scripts.
+* **What is a Background Job?** In web servers, certain tasks (like generating reports or sending large amounts of email) take a long time. If the server processes them during the HTTP request, the user has to wait. Instead, we save the request details to a database or queue and return an immediate response. The job is then processed "in the background" by separate worker scripts.
 * **Database vs. Queue:** 
   * The **Cron Service** queries the database at intervals looking for work.
   * The **Queue Service** uses Redis to send tasks directly to workers the moment they are created.
+* **Job State Machine:** Every background job transitions through a lifecycle:
+  ```
+  [PENDING]  -->  [ACTIVE]  -->  [DONE]
+                     |
+                     +--------->  [FAILED]
+  ```
+
+---
 
 ### 🟡 Mid-Level: The Architecture
 * **Discovery Latency:** If a Cron job polls every 10 seconds, and you submit a job 1 second after the Cron finishes, that job waits 9 seconds just to be discovered. The Queue pathway has near-zero discovery latency ($< 100\text{ms}$) because Redis pushes tasks immediately.
 * **Concurrency vs. Sequential:** The Cron service processes jobs one-by-one (sequentially) to keep queries simple. The Queue workers process up to 3 jobs at once (concurrently) to maximize CPU utilization.
 * **Backoff Retries:** If a worker crashes or encounters an error (e.g. database overload), it shouldn't retry immediately (which could crash the database again). It waits for a delay that doubles on each retry (e.g. 5s, then 10s, then 20s) to let the database recover.
+* **Exponential Backoff Formula:**
+  $$\text{Delay}_n = \text{Initial Delay} \times 2^{(n-1)}$$
+  Where $n$ is the retry attempt. For an initial delay of $5\text{s}$:
+  * Retry 1 ($n=1$): $5 \times 2^0 = 5\text{s}$
+  * Retry 2 ($n=2$): $5 \times 2^1 = 10\text{s}$
+  * Retry 3 ($n=3$): $5 \times 2^2 = 20\text{s}$
+
+---
 
 ### 🔴 Senior Level: Distributed Systems Core
 * **PostgreSQL Advisory Locks:** To prevent multiple Cron worker containers from fetching and double-processing the same database row, we use PostgreSQL's application-defined locks. We convert the job's 128-bit UUID to a unique 64-bit bigint in SQL using MD5 hashing, and request a session-level lock:
@@ -62,7 +105,63 @@ flowchart TD
   SELECT pg_try_advisory_lock(('x' || substr(md5(id::text), 1, 16))::bit(64)::bigint)
   ```
   If another container holds the lock, the function immediately returns `false` and the worker skips it, achieving distributed synchronization without table locking overhead.
-* **Percentile Metrics (p95):** Average latency can hide performance spikes (e.g., if 95 jobs start in 10ms, but 5 jobs take 10 seconds, the average looks decent). The 95th percentile (p95) indicates the maximum latency experienced by 95% of users, giving a clear picture of tail-end bottlenecks.
+* **Session vs. Transaction Locks:** Transaction locks (`pg_try_advisory_xact_lock`) automatically release when a transaction closes. Since our simulated work spans several seconds and involves multiple sequential queries, we use session locks (`pg_try_advisory_lock`), which we explicitly release using `pg_advisory_unlock` once processing is complete or encounters an error.
+* **Tail Latency (p95):** Average latency can hide performance spikes (e.g., if 95 jobs start in 10ms, but 5 jobs take 10 seconds, the average looks decent). The 95th percentile (p95) indicates the maximum latency experienced by 95% of users, giving a clear picture of tail-end bottlenecks.
+* **Throughput:** Calculated as:
+  $$\text{Throughput (jobs/min)} = \frac{\text{Total Jobs Completed}}{\text{Duration in Minutes}}$$
+  Where $\text{Duration} = \max(\text{completed\_at}) - \min(\text{submitted\_at})$.
+
+---
+
+## 🛠️ Code Implementation Highlights
+
+### Database DDL Schema (`src/db.ts`)
+```sql
+CREATE TABLE IF NOT EXISTS jobs (
+  id UUID PRIMARY KEY,
+  type VARCHAR(50) NOT NULL CHECK (type IN ('CRON', 'QUEUE')),
+  priority INT DEFAULT 10,
+  status VARCHAR(50) NOT NULL CHECK (status IN ('PENDING', 'ACTIVE', 'DONE', 'FAILED')),
+  submitted_at BIGINT NOT NULL,
+  started_at BIGINT,
+  completed_at BIGINT,
+  worker_id VARCHAR(255),
+  attempts INT DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS execution_logs (
+  job_id UUID NOT NULL,
+  worker_id VARCHAR(255) NOT NULL,
+  processed_at BIGINT NOT NULL,
+  PRIMARY KEY (job_id, worker_id)
+);
+```
+
+### Advisory Lock Query (`src/cron.ts`)
+```typescript
+const lockRes = await client.query(
+  `SELECT pg_try_advisory_lock(('x' || substr(md5($1::text), 1, 16))::bit(64)::bigint) as locked`,
+  [jobId]
+);
+const hasLock = lockRes.rows[0].locked;
+```
+
+### Queue Publisher Configuration (`src/queue.ts`)
+```typescript
+await exportQueue.add(
+  'export-job',
+  { jobId, userId },
+  {
+    jobId: jobId,
+    priority: priority,
+    attempts: 4, // 1 initial + 3 retries
+    backoff: {
+      type: 'exponential',
+      delay: 5000, // 5s, 10s, 20s
+    },
+  }
+);
+```
 
 ---
 
@@ -222,6 +321,20 @@ npm run benchmark
   }
 }
 ```
+
+---
+
+## 🛠️ Troubleshooting & FAQ
+
+### Port Conflicts
+* **Error:** `Bind for 0.0.0.0:5432 failed: port is already allocated`
+  * **Solution:** A local instance of PostgreSQL is running on your host machine. We have configured Docker Compose to expose Postgres on port `5433` (`5433:5432`) to avoid conflicts. Make sure your local connection uses port `5433`.
+* **Error:** `Bind for 0.0.0.0:3000 failed: port is already allocated`
+  * **Solution:** A local application is running on port 3000. We have configured the API to bind to port `3001` (`3001:3001`) and configured `submission.json` accordingly.
+
+### Redis Connection Timeouts
+* **Error:** `MaxRetriesPerRequest: null` warnings
+  * **Solution:** BullMQ workers require setting `maxRetriesPerRequest: null` on the ioredis instance to prevent connection drops from interfering with job locks. This is pre-configured in `src/queue.ts` and `src/worker.ts`.
 
 ---
 
