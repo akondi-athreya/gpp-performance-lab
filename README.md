@@ -109,7 +109,7 @@ flowchart TD
 * **Tail Latency (p95):** Average latency can hide performance spikes (e.g., if 95 jobs start in 10ms, but 5 jobs take 10 seconds, the average looks decent). The 95th percentile (p95) indicates the maximum latency experienced by 95% of users, giving a clear picture of tail-end bottlenecks.
 * **Throughput:** Calculated as:
   $$\text{Throughput (jobs/min)} = \frac{\text{Total Jobs Completed}}{\text{Duration in Minutes}}$$
-  Where $\text{Duration} = \max(\text{completed\_at}) - \min(\text{submitted\_at})$.
+  Where $\text{Duration} = \max(T_{\text{completed}}) - \min(T_{\text{submitted}})$ (representing the difference between the last completed job and first submitted job in the batch).
 
 ---
 
