@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-const apiUrl = process.env.API_URL || 'http://localhost:3001';
+const apiUrl = process.env.API_URL || 'http://localhost:3000';
 const numJobs = 100;
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));

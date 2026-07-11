@@ -12,7 +12,7 @@ The following diagram illustrates how the system's components interact.
 
 ```mermaid
 flowchart TD
-    Client["Client / Load Generator"] -- "HTTP POST /api/export" --> WebAPI["Web API (Port 3001)"]
+    Client["Client / Load Generator"] -- "HTTP POST /api/export" --> WebAPI["Web API (Port 3000)"]
     Benchmarking["Benchmarking Tool"] -- "Trigger Experiment" --> WebAPI
 
     subgraph QueuePathway ["Queue Pathway (Redis Queue)"]
@@ -178,7 +178,7 @@ cp .env.example .env
 | `DATABASE_URL` | `postgresql://postgres:password@localhost:5433/job_lab` | PostgreSQL database connection string (host port 5433). |
 | `REDIS_URL` | `redis://localhost:6379` | Redis server connection string. |
 | `CRON_INTERVAL_MS` | `10000` | Polling frequency of the Cron Service in milliseconds. |
-| `PORT` | `3001` | Express Web API port (host port 3001 to prevent conflicts). |
+| `PORT` | `3000` | Express Web API port (host port 3000 to prevent conflicts). |
 
 ---
 
@@ -213,7 +213,7 @@ Submit a background job request to the Express API to verify database insertions
 ```bash
 curl -X POST -H "Content-Type: application/json" \
   -d '{"type":"QUEUE","priority":5,"user_id":"user_test_123"}' \
-  http://localhost:3001/api/export
+  http://localhost:3000/api/export
 ```
 
 **Expected JSON Response (201 Created):**
@@ -235,7 +235,7 @@ Verify that the Cron Service polls, processes sequentially, and respects the con
    for i in {1..3}; do
      curl -X POST -H "Content-Type: application/json" \
        -d "{\"type\":\"CRON\",\"priority\":10,\"user_id\":\"user_cron_$i\"}" \
-       http://localhost:3001/api/export
+       http://localhost:3000/api/export
      echo ""
    done
    ```
@@ -259,7 +259,7 @@ Verify that when multiple Cron services are running, they do not double-process 
    for i in {1..10}; do
      curl -X POST -H "Content-Type: application/json" \
        -d "{\"type\":\"CRON\",\"priority\":10,\"user_id\":\"user_lock_test_$i\"}" \
-       http://localhost:3001/api/export
+       http://localhost:3000/api/export
      echo ""
    done
    ```
@@ -287,7 +287,7 @@ Verify the Queue Workers handle concurrency, priorities, and exponential backoff
 ### 5. Observability Dashboard
 Monitor active, completed, failed, and delayed queue jobs in real-time.
 
-* Open your browser and navigate to: `http://localhost:3001/admin/queues`
+* Open your browser and navigate to: `http://localhost:3000/admin/queues`
 * This displays the **Bull-Board UI**, showing queue throughput, job data payloads, and failed stack traces.
 
 ---
@@ -330,7 +330,7 @@ npm run benchmark
 * **Error:** `Bind for 0.0.0.0:5432 failed: port is already allocated`
   * **Solution:** A local instance of PostgreSQL is running on your host machine. We have configured Docker Compose to expose Postgres on port `5433` (`5433:5432`) to avoid conflicts. Make sure your local connection uses port `5433`.
 * **Error:** `Bind for 0.0.0.0:3000 failed: port is already allocated`
-  * **Solution:** A local application is running on port 3000. We have configured the API to bind to port `3001` (`3001:3001`) and configured `submission.json` accordingly.
+  * **Solution:** A local application is running on port 3000. We have configured the API to bind to port `3000` (`3000:3000`) and configured `submission.json` accordingly.
 
 ### Redis Connection Timeouts
 * **Error:** `MaxRetriesPerRequest: null` warnings
